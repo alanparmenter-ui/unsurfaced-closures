@@ -1,0 +1,29 @@
+name: Closures
+on:
+  schedule: [{ cron: '17 5 * * *' }]
+  workflow_dispatch:
+    inputs:
+      approve: { description: 'Accept the reopened lanes in the latest review', type: boolean, default: false }
+permissions: { contents: write, issues: write }
+concurrency: closures
+env: { PYTHONDONTWRITEBYTECODE: '1' }
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pyproj==3.7.*
+      - run: python closures/refresh.py ${{ inputs.approve && '--approve' || '' }}
+      - run: |
+          git config user.name closures-bot
+          git config user.email closures-bot@users.noreply.github.com
+          git add -A && git commit -qm "Closures $(date +%F)" && git push || echo "Nothing to save"
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          n=$(gh issue list --state open --search 'in:title "Closures to check"' --json number -q '.[0].number')
+          if [ "$(cat closures/needs_review)" = 1 ]; then
+            if [ -n "$n" ]; then gh issue edit "$n" --body-file closures/review.md; else gh issue create --title "Closures to check" --body-file closures/review.md; fi
+          elif [ -n "$n" ]; then gh issue close "$n"; fi
