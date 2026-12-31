@@ -1,0 +1,29 @@
+name: Fuel prices and firing times
+on:
+  # the official fuel file comes out at 10:00 and 16:00
+  schedule: [{ cron: '23 10 * * *' }, { cron: '23 16 * * *' }]
+  workflow_dispatch:
+permissions: { contents: write }
+concurrency: closures
+env: { PYTHONDONTWRITEBYTECODE: '1' }
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      # each keeps its last good file if the source is late or unreadable, and the failed run emails the owner
+      - id: fuel
+        continue-on-error: true
+        run: python fuel/fuel.py
+      - id: ranges
+        continue-on-error: true
+        run: python ranges/ranges.py
+      - run: |
+          git config user.name closures-bot
+          git config user.email closures-bot@users.noreply.github.com
+          git add -A && git commit -qm "Prices and firing times $(date -u +%FT%H:%M)" && git pull -q --rebase && git push || echo "Nothing to save"
+      - if: steps.fuel.outcome == 'failure' || steps.ranges.outcome == 'failure'
+        run: exit 1
