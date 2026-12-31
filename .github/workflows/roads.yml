@@ -12,13 +12,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool && pip install -q osmium scipy numpy
       - name: Download and keep only roads
         run: |
           for a in england wales; do
             curl -fsSL --retry 3 -o $a.pbf https://download.geofabrik.de/europe/united-kingdom/$a-latest.osm.pbf
-            osmium tags-filter $a.pbf w/highway=motorway,motorway_link,trunk,trunk_link,primary,primary_link,secondary,secondary_link,tertiary,tertiary_link,unclassified,residential,living_street,service w/route=ferry n/barrier -o $a-roads.pbf
+            osmium tags-filter $a.pbf w/highway=motorway,motorway_link,trunk,trunk_link,primary,primary_link,secondary,secondary_link,tertiary,tertiary_link,unclassified,residential,living_street,service,track,path,bridleway,byway,footway,cycleway w/route=ferry n/barrier -o $a-roads.pbf
             rm $a.pbf
           done
           osmium merge england-roads.pbf wales-roads.pbf -o ew.pbf && ls -la *.pbf

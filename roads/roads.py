@@ -1,6 +1,7 @@
 """Turn OpenStreetMap into a small road network a phone can plan on by itself.
 Usage: python3 roads.py <in.osm.pbf> <outdir> [--min-nodes N]   (cells.json next to this file lists where our lanes are)
-Only public roads go in. Tracks, private roads, driveways and car parks never do, so a route can't use them.
+Public roads go in, plus tracks that lie on a lane from our own map (kind 5): the phone only uses one of those if the lane is open
+that day. Any other track, private roads, driveways and car parks never go in, so a route can't use them.
 Output (ODbL, © OpenStreetMap contributors): index.json, 0/x_y.bin (every road, about 14 km squares), 1/x_y.bin (tertiary and above, for long hops)."""
 import sys,os,json,re,time,datetime,shutil
 import numpy as np, osmium
@@ -9,13 +10,14 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 SRC,OUT=sys.argv[1:3];MINN=int(sys.argv[sys.argv.index('--min-nodes')+1]) if '--min-nodes' in sys.argv else 0
 HERE=os.path.dirname(os.path.abspath(__file__));t0=time.time();say=lambda *a:print(f'{time.time()-t0:6.0f}s',*a,flush=True)
-# class: 0 minor, 1 main, 2 motorway (never start or stop on one), 3 service road, 4 ferry
-KMH=dict(motorway=(2,100),motorway_link=(2,50),trunk=(1,85),trunk_link=(1,45),primary=(1,65),primary_link=(1,35),secondary=(1,55),secondary_link=(1,30),tertiary=(1,45),tertiary_link=(1,25),unclassified=(0,35),residential=(0,25),living_street=(0,10),service=(3,15))
+# class: 0 minor, 1 main, 2 motorway (never start or stop on one), 3 service road, 4 ferry, 5 one of our lanes
+KMH=dict(motorway=(2,100),motorway_link=(2,50),trunk=(1,85),trunk_link=(1,45),primary=(1,65),primary_link=(1,35),secondary=(1,55),secondary_link=(1,30),tertiary=(1,45),tertiary_link=(1,25),unclassified=(0,35),residential=(0,25),living_street=(0,10),service=(3,15),track=(5,13),path=(5,13),bridleway=(5,13),byway=(5,13),footway=(5,13),cycleway=(5,13))
 TOP=dict(unclassified=56,tertiary=72,residential=48,service=24)
 SHUT={'no','private','agricultural','forestry','agricultural;forestry','delivery','military','permit','customers','emergency','psv','bus','residents','employees','staff'}
 WALL={'bollard','block','jersey_barrier','debris','cycle_barrier','stile','kissing_gate','horse_stile','planter','log','motorcycle_barrier','full-height_turnstile','turnstile','swing_gate_closed','height_restrictor_low','wicket_gate','hampshire_gate_locked'}
 NEVER={'driveway','parking_aisle','drive-through','emergency_access','private','slipway'}
 CELLS=set(json.load(open(HERE+'/cells.json'))) if os.path.exists(HERE+'/cells.json') else None
+LANE=np.load(HERE+'/onlane.npz')['c'] if os.path.exists(HERE+'/onlane.npz') else np.zeros(0,np.int64)
 cell=lambda x,y:int((x+10)/.02)*100000+int((y-49)/.0125)
 def access(t):
     for k in('motorcar','motor_vehicle','vehicle','access'):
@@ -58,7 +60,8 @@ class H(osmium.SimpleHandler):
         for r,x,y in p: R.append(r);X.append(round(x*1e6));Y.append(round(y*1e6))
         WO.append(len(R));WC.append(c);WV.append(v);W1.append(o)
 H().apply_file(SRC,locations=True,idx='flex_mem');say(len(WC),'ways',len(R),'points',len(BLOCK),'barriers')
-R=np.array(R,dtype=np.int64);X=np.array(X,dtype=np.int32);Y=np.array(Y,dtype=np.int32);WO=np.array(WO);WC=np.array(WC);WV=np.array(WV);W1=np.array(W1)
+R=np.array(R,dtype=np.int64);X=np.array(X,dtype=np.int32);Y=np.array(Y,dtype=np.int32);WO=np.array(WO);WC=np.array(WC);_g=lambda x,y:((x+10_000_000)//400).astype(np.int64)*1_000_000+((y-49_000_000)//250);on=np.isin(_g(X,Y),LANE)
+WV=np.array(WV);W1=np.array(W1)
 u,inv,cnt=np.unique(R,return_inverse=True,return_counts=True);first=np.zeros(len(R),bool);first[WO[:-1]]=1;last=np.zeros(len(R),bool);last[WO[1:]-1]=1
 wall=np.isin(u,np.fromiter(BLOCK,dtype=np.int64,count=len(BLOCK)))[inv];cut=(cnt[inv]>1)|first|last|wall
 # junction ids; a blocked point becomes a separate dead end on each side
@@ -70,6 +73,8 @@ for i,m in FW:
     q=w==i;T[q]=(m*60 if m else T[q].sum())*L[q]/max(L[q].sum(),1)+(1200 if q.any() and L[q].sum()>1500 else 600)/max(q.sum(),1)
 a,b=inv[s].astype(np.int64),inv[e].astype(np.int64);n=len(u);wa,wb=wall[s],wall[e];k=n;a[wa]=np.arange(k,k+wa.sum());k+=wa.sum();b[wb]=np.arange(k,k+wb.sum());k+=wb.sum()
 NX=np.zeros(k,np.int64);NY=np.zeros(k,np.int64);NX[a]=X[s];NY[a]=Y[s];NX[b]=X[e];NY[b]=Y[e];c=WC[w];o=W1[w];say(len(a),'pieces')
+# keep a stretch of track only where it runs along one of our lanes
+CO=np.cumsum(np.r_[0,on]);share=(CO[e+1]-CO[s])/(e-s+1);mid=(s+e)//2;good=(c!=5)|((share>=.8)&on[mid]);a,b,s,e,w,L,T,c,o=(z[good] for z in(a,b,s,e,w,L,T,c,o));say((c==5).sum(),'pieces of our lanes,',round(L[c==5].sum()/1609),'miles')
 # throw away islands of road you can't drive to and back from
 A=np.r_[a,b[o==0]];B=np.r_[b,a[o==0]];_,lab=connected_components(coo_matrix((np.ones(len(A),np.int8),(A,B)),shape=(k,k)),directed=True,connection='strong')
 size=np.bincount(lab);big=max(20,min(400,size.max()//50));keep=(size[lab[a]]>=big)&(lab[a]==lab[b])|((c==4)&(size[lab[a]]>=big)&(size[lab[b]]>=big));say('kept',keep.sum(),'of',len(keep),'pieces in networks of',sorted(size[size>=big].tolist())[::-1][:8])
