@@ -53,7 +53,7 @@ for f in sorted(glob.glob(H+'/cache/*.json')):
         if x.get('start') and x['start']>TODAY.isoformat(): skipped['not started']+=1;continue
         c,b,n=rule(x);G=[l for l in flat(x['geometry']) if len(l)>1]
         if not G: skipped['no line']+=1;continue
-        end=x.get('end');add(area=x['authority'],src=(x.get('source_name') or d['source']['name']).split(' - ')[0],ref=x['ref'],car=c,bike=b,note=n,url=(x.get('url') or '').strip(),until=end if end and end<'2090' else None,temp=x['form']=='temporary' and not(end and end>'2090'),geo=G)
+        end=x.get('end');add(area=x['authority'],src=(x.get('source_name') or d['source']['name']).split(' - ')[0],ref=x['ref'],car=c,bike=b,note=n,url=(x.get('url') or '').strip(),until=end if end and end<'2090' else None,temp=x['form']=='temporary' and not(end and end>'2090'),geo=G,late=os.path.basename(f)=='hampshire-map.json',tol=40 if os.path.basename(f)=='hampshire-map.json' else 22)
 T=Transformer.from_crs(27700,4326,always_xy=True)
 def en(s):
     e,n=s.split();e,n=(int(e),int(n)) if len(e)==6 else (int(e)*10+400000,int(n)*10+100000);return T.transform(e,n)
@@ -65,10 +65,18 @@ for l in open(H+'/hampshire.txt'):
 res={};report=collections.Counter();unm=[]
 def put(o,r):
     q=res.get(o['id'])
-    if q: q['car']|=r['car'];q['bike']|=r['bike'];q['note']=q['note'] or r['note']; q['until']=q['until'] if q['until']==r['until'] else None
+    if q:
+        adds=r['car']&~q['car'] or r['bike']&~q['bike'] or r['note'] and not q['note']
+        if r['until'] and not q['until']:       # a temporary closure on top of a lasting order: remember when it ends
+            if not adds: return
+            q['after']=max(r['until'],q.get('after') or '')
+        elif q['until'] and not r['until']: q.update(after=q['until'],until=None,temp=False,src=r['src'],ref=r['ref'],url=r['url'])
+        elif q['until']: q['until']=max(q['until'],r['until'])
+        q['car']|=r['car'];q['bike']|=r['bike'];q['note']=q['note'] or r['note']
     else: res[o['id']]=dict(r)
-for r in orders:
-    P=set();near=collections.defaultdict(list)
+table=set()
+def match(r):
+    near=collections.defaultdict(list)
     for l in r['geo']:
         for p in dens(l,12): near[(int(p[0]*KX(52)//40),int(p[1]*KY//40))].append(p)
     cand={id(o):o for l in r['geo'] for p in dens(l,400) for i in(-1,0,1) for j in(-1,0,1) for o in cell.get((int(p[0]*50//1)+i,int(p[1]*50//1)+j),())}
@@ -77,14 +85,19 @@ for r in orders:
         n=0
         for p in o['d']:
             k=(int(p[0]*KX(52)//40),int(p[1]*KY//40));kx=KX(p[1])
-            if any(math.hypot((p[0]-q[0])*kx,(p[1]-q[1])*KY)<22 for i in(-1,0,1) for j in(-1,0,1) for q in near.get((k[0]+i,k[1]+j),())): n+=1
+            if any(math.hypot((p[0]-q[0])*kx,(p[1]-q[1])*KY)<r['tol'] for i in(-1,0,1) for j in(-1,0,1) for q in near.get((k[0]+i,k[1]+j),())): n+=1
         s=n/len(o['d']);cov=s*o['L']
         if s<.1 or cov<40 and s<.6: continue
-        hit=1;base=dict(src=r['src'],ref=r['ref'],url=r['url'],until=r['until'],temp=r['temp'])
+        if r['late'] and not o['id'].startswith('HP-'): continue
+        hit=1
+        if r['late'] and not r['temp'] and o['id'] in table: continue  # the council's order table has the exact dates
+        base=dict(src=r['src'],ref=r['ref'],url=r['url'],until=r['until'],temp=r['temp'])
         if s>=.6: put(o,dict(base,car=r['car'],bike=r['bike'],note=r['note']))
         elif cov>=40: put(o,dict(base,car=0,bike=0,note=r['note'] or 'Part of this lane is closed'))
     report[(r['area'],'matched' if hit else 'unmatched')]+=1
     if not hit: unm.append((r['area'],r['ref']))
+for r in orders:
+    if not r['late']: match(r)
 for r in hants:
     mid=((r['a'][0]+r['b'][0])/2,(r['a'][1]+r['b'][1])/2);best=[]
     L0=math.hypot((r['a'][0]-r['b'][0])*KX(51),(r['a'][1]-r['b'][1])*KY)
@@ -94,9 +107,11 @@ for r in hants:
         if not m or m[1].lower()!=r['num'].lower(): continue
         q=[math.hypot((p[0]-mid[0])*KX(51),(p[1]-mid[1])*KY) for p in o['d']]
         if max(q)<L0*.62+350: best.append(o)
-    for o in best: put(o,dict(src='Hampshire County Council',ref=f"{r['p']} byway {r['num']}",url='https://www.hants.gov.uk/landplanningandenvironment/rightsofway/vehicles/tro',until=None,temp=False,car=r['car'],bike=r['bike'],note=None))
+    for o in best: table.add(o['id']);put(o,dict(src='Hampshire County Council',ref=f"{r['p']} byway {r['num']}",url='https://www.hants.gov.uk/landplanningandenvironment/rightsofway/vehicles/tro',until=None,temp=False,car=r['car'],bike=r['bike'],note=None))
     report[('Hampshire','matched' if best else 'unmatched')]+=1
     if not best: unm.append(('Hampshire',r['p']+' '+r['num']))
+for r in orders:
+    if r['late']: match(r)
 import official
 for o in out: o.pop('off',None)
 base={o['id']:list(o['a']) for o in out}
@@ -107,7 +122,7 @@ for o in official.apply(out):
     if 'off' in o and not q:
         a=o['a'];b=base[o['id']];u=a[2]==1;res[o['id']]=dict(src=o['off'],ref='',url='',until=None,temp=False,car=0 if u else a[0],bike=0 if u else a[1],note='A traffic order may apply' if u else None)
 MAN=DATES.get('manual','2026-12-30');S=sorted({r['src'] for r in res.values()});U=sorted({r['url'] for r in res.values()})
-js=dict(v=1,at=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),date=TODAY.isoformat(),src=S,on=[MAN if s=='Hampshire County Council' or s not in ONS else ONS[s] for s in S],url=U,lists={k:[v,MAN if k=='Hampshire' or 'Northamptonshire' in k else ONS.get(v) or DATES.get('order-register.json','2026-12-30')] for k,v in FULL.items()},lanes={i:[r['car'],r['bike'],r['note'] or 0,S.index(r['src']),U.index(r['url']),r['ref'],r['until'] or 0,1 if r['temp'] else 0] for i,r in sorted(res.items())})
+js=dict(v=1,at=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),date=TODAY.isoformat(),src=S,on=[MAN if s=='Hampshire County Council' or s not in ONS else ONS[s] for s in S],url=U,lists={k:[v,MAN if k=='Hampshire' or 'Northamptonshire' in k else ONS.get(v) or DATES.get('order-register.json','2026-12-30')] for k,v in FULL.items()},lanes={i:[r['car'],r['bike'],r['note'] or 0,S.index(r['src']),U.index(r['url']),r['ref'],r['until'] or 0,1 if r['temp'] else 0]+([r['after']] if r.get('after') else []) for i,r in sorted(res.items())})
 json.dump(js,open(H+'/closures.json','w'),ensure_ascii=False,separators=(',',':'))
 if __name__=='__main__':
     print('lanes with an official order:',len(res),'| skipped',dict(skipped),'| size KB',os.path.getsize(H+'/closures.json')//1024)

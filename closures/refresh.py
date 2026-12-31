@@ -1,63 +1,80 @@
-"""Daily closure update. Safe by default: new closures go live by themselves, but a lane only REOPENS once a person has approved it.
-  python3 refresh.py            fetch, compare, publish what is safe, write review.md for the rest
-  python3 refresh.py --approve  same, and accept the reopened lanes
-Exit code 0 always unless nothing could be fetched, so one council's outage never takes the feed down."""
-import json,os,sys,subprocess,urllib.request,hashlib,re,datetime
+"""Daily closure update. Runs by itself.
+- New closures go live the same day.
+- A lane reopens by itself once its order has been missing from a healthy source for 14 days in a row.
+- A source that fails keeps its last good copy. Only a fault that lasts 7 days, or a change too big to trust, asks for a person.
+  python3 refresh.py            normal daily run
+  python3 refresh.py --approve  accept everything that is waiting, now"""
+import json,os,sys,subprocess,urllib.request,datetime
+import hampshire
 H=os.path.dirname(os.path.abspath(__file__));P=lambda *a:os.path.join(H,*a)
 BASE=os.environ.get('SRC','https://raw.githubusercontent.com/LPSD-1/trailblazer-datasets/main/tro/')
 FILES={f'{n}.json':f'council/{n}.json' for n in 'bracknell-prow-tros ceredigion-closures devon-closures dorset-closures essex-prow-tros hertfordshire-ptros lancashire-closures northumberland-closures order-register somerset-closures suffolk-prow-tros suffolk-ttros wiltshire-closures'.split()}
 HANTS=os.environ.get('HANTS','https://maps.hants.gov.uk/maps/rest/services/WebsiteApplications/rightsofway_definitive/MapServer/0/query')
-APPROVE='--approve' in sys.argv;today=datetime.date.today().isoformat();flags=[]
+APPROVE='--approve' in sys.argv;T=datetime.date.fromisoformat(os.environ.get('TODAY') or datetime.date.today().isoformat());today=T.isoformat()
+WAIT,FAULT,MANY=14,7,10
+flags=[];notes=[];age=lambda d:(T-datetime.date.fromisoformat(d)).days
 load=lambda p,d:json.load(open(p)) if os.path.exists(p) else d
-def get(u): return urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'unsurfaced-closures/1.0'}),timeout=40).read()
-dates=load(P('dates.json'),{});old=load(P('closures.json'),{'lanes':{},'src':[],'on':[],'url':[],'lists':{}});got=0
+def get(u): return urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'unsurfaced-closures/1.0 (+https://github.com/alanparmenter-ui/unsurfaced-closures)'}),timeout=40).read()
+dates=load(P('dates.json'),{});state=load(P('state.json'),{});bad=state.setdefault('bad',{});gone=state.setdefault('gone',{});old=load(P('closures.json'),{'lanes':{},'src':[],'on':[],'url':[],'lists':{}});got=0
+def fault(k,msg):
+    first=bad.setdefault(k,today);(flags if age(first)>=FAULT else notes).append(f'{k}: {msg} Since {first}. Using the last good copy.')
 try:
-    made=json.loads(get(BASE+'index.json'))['generated'];age=(datetime.date.today()-datetime.date.fromisoformat(made)).days
-    if age>7: flags.append(f'The shared register has not been rebuilt for {age} days. Dates below are held back until it is.')
-except Exception as e: made=None;flags.append(f'Could not read the register date ({type(e).__name__}).')
+    made=json.loads(get(BASE+'index.json'))['generated'];bad.pop('Shared register date',None)
+    if age(made)>7: flags.append(f'The shared register has not been rebuilt for {age(made)} days. Dates are held back until it is.')
+except Exception as e: made=None;fault('Shared register date',f'could not be read ({type(e).__name__}).')
 for f,u in FILES.items():
     try: d=json.loads(get(BASE+u));n=len(d['items']);d['source']['name']
-    except Exception as e: flags.append(f'{f}: could not be read ({type(e).__name__}). Kept the copy from {dates.get(f,"before")}.');continue
+    except Exception as e: fault(f,f'could not be read ({type(e).__name__} {getattr(e,"code","")}).');continue
     was=len(load(P('cache',f),{'items':[]})['items'])
-    if was>=5 and n<was*.7 and not APPROVE: flags.append(f'{f}: dropped from {was} orders to {n}. Kept the old copy.');continue
-    json.dump(d,open(P('cache',f),'w'));got+=1
+    if was>=5 and n<was*.7 and not APPROVE: fault(f,f'dropped from {was} orders to {n}.');continue
+    bad.pop(f,None);json.dump(d,open(P('cache',f),'w'));got+=1
     if made: dates[f]=min(made,today)
 if not got: sys.exit('Nothing could be read, so nothing was changed.')
-for _u in ('https://www.hants.gov.uk/robots.txt','https://www.hants.gov.uk/landplanningandenvironment/rightsofway/vehicles/tro'):  # one-off: why is the old page refused?
-    try: r=urllib.request.urlopen(urllib.request.Request(_u,headers={'User-Agent':'unsurfaced-closures/1.0'}),timeout=40);print('DIAG',_u,r.status,dict(r.headers).get('Server'))
-    except Exception as e: print('DIAG',_u,getattr(e,'code',e),{k:v for k,v in dict(getattr(e,'headers',None) or {}).items() if k.lower() in('server','cf-mitigated','cf-ray','retry-after','content-type','x-azure-ref','via')},(e.read()[:300] if hasattr(e,'read') else ''))
-# Hampshire: read the council's own map service, the one behind its public closures map. It holds permanent orders and temporary closures.
+# Hampshire: the council's map service, one polite request a day. Its website turns automated readers away until the council lets us in,
+# so a refusal is expected and is not a fault. The day it is allowed, this starts working by itself.
 try:
-    r=json.loads(get(HANTS+'?where=1%3D1&outFields=*&outSR=4326&geometryPrecision=6&returnGeometry=true&f=geojson'))
-    if r.get('exceededTransferLimit') or len(r['features'])<50: raise ValueError('short answer')
-    json.dump(r,open(P('hampshire-raw.json'),'w'));dates['hampshire-map.json']=today
-    print('Hampshire map service:',len(r['features']),'closures')
-except Exception as e: flags.append(f'Hampshire map service: could not be read ({type(e).__name__} {getattr(e,"code","")}). Kept the copy from {dates.get("hampshire-map.json","before")}.')
+    r=json.loads(get(HANTS+'?where=1%3D1&outFields=*&outSR=4326&geometryPrecision=6&f=geojson'))
+    if r.get('exceededTransferLimit') or len(r['features'])<100: raise ValueError('short answer')
+    json.dump(hampshire.convert(r,today),open(P('cache','hampshire-map.json'),'w'));state['hants']='open'
+except Exception as e:
+    since=load(P('cache','hampshire-map.json'),{'source':{'supplied':'?'}})['source']['supplied'].split()[-1]
+    if state.get('hants')=='open': fault('Hampshire map service',f'stopped answering ({type(e).__name__} {getattr(e,"code","")}).')
+    else: notes.append(f'Hampshire: the council site still turns automated readers away ({getattr(e,"code","") or type(e).__name__}). Using the copy read on {since}.')
+else: bad.pop('Hampshire map service',None)
 json.dump(dates,open(P('dates.json'),'w'),indent=1)
-subprocess.run([sys.executable,P('build.py')],check=True,stdout=subprocess.DEVNULL)
+subprocess.run([sys.executable,P('build.py'),today],check=True,stdout=subprocess.DEVNULL)
 new=load(P('closures.json'),{});O,N=old['lanes'],new['lanes']
 def ix(L,v):
     if v not in L: L.append(v)
     return L.index(v)
-added=[i for i in N if i not in O];held=[];more=[]
+added=[i for i in N if i not in O];more=[];looser=[]
 for i,o in O.items():
-    if o[6] and o[6]<today: continue               # ran out on its own date
+    if o[6] and o[6]<today or len(o)>8 and o[8]<today: gone.pop(i,None);continue   # ran out on its own date
     n=N.get(i)
-    if n and not(o[0]&~n[0] or o[1]&~n[1] or(o[2] and not n[2] and not(n[0]|n[1]))): 
+    if n and not(o[0]&~n[0] or o[1]&~n[1] or(o[2] and not n[2] and not(n[0]|n[1]))):
+        gone.pop(i,None)
         if n[:3]!=o[:3]: more.append(i)
         continue
-    held.append(i)
-    if not APPROVE:
-        k=list(o);s=old['src'][o[3]];fresh=s not in new['src'];k[3]=ix(new['src'],s);k[4]=ix(new['url'],old['url'][o[4]])
-        if fresh: new['on'].append(old['on'][o[3]])
-        if n: k[0]|=n[0];k[1]|=n[1]
-        N[i]=k
-if len(added)>60 and O and not APPROVE:
-    json.dump(old,open(P('closures.json'),'w'),ensure_ascii=False,separators=(',',':'));flags.append(f'{len(added)} lanes closed in one go, which looks wrong. Nothing was published.');added=[]
-else: json.dump(new,open(P('closures.json'),'w'),ensure_ascii=False,separators=(',',':'))
-row=lambda i,L,J:f'- `{i}` ({J["src"][L[i][3]]}, {L[i][5] or "no ref"})'
-R=[f'# Closures, {today}','',f'{len(new["lanes"])} lanes carry an official order. {len(added)} newly closed, {len(more)} made stricter, {len(held)} '+('reopened with your approval.' if APPROVE else 'waiting for your approval to reopen.')]
-if held: R+=['','## Reopened' if APPROVE else '## Council list no longer shows these. Still marked closed until approved']+[row(i,O,old) for i in held]
-if flags: R+=['','## Needs a look']+['- '+f for f in flags]
-if added: R+=['','## New closures, already live']+[row(i,N,new) for i in added if i in N]
-open(P('review.md'),'w').write('\n'.join(R)+'\n');open(P('needs_review'),'w').write('1' if (held and not APPROVE) or flags else '0');print('\n'.join(R))
+    gone.setdefault(i,today);looser.append(i)
+for i in list(gone):
+    if i not in O: del gone[i]
+ripe=[i for i in looser if age(gone[i])>=WAIT];stuck=len(ripe)>MANY and not APPROVE
+if stuck: flags.append(f'{len(ripe)} lanes are due to reopen together, which looks wrong. Still marked closed.')
+opened=looser if APPROVE else [] if stuck else ripe;held=[i for i in looser if i not in opened]
+for i in opened: gone.pop(i,None)
+for i in held:
+    o=O[i];n=N.get(i);k=list(o);s=old['src'][o[3]];fresh=s not in new['src'];k[3]=ix(new['src'],s);k[4]=ix(new['url'],old['url'][o[4]])
+    if fresh: new['on'].append(old['on'][o[3]])
+    if n: k[0]|=n[0];k[1]|=n[1]
+    N[i]=k
+big=len(added)>60 and O and not APPROVE
+if big: flags.append(f'{len(added)} lanes closed in one go, which looks wrong. Nothing was published.');added=[];new=old
+json.dump(new,open(P('closures.json'),'w'),ensure_ascii=False,separators=(',',':'));json.dump(state,open(P('state.json'),'w'),indent=1)
+row=lambda i,L,J,x='':f'- `{i}` ({J["src"][L[i][3]]}, {L[i][5] or "no ref"}){x}'
+R=[f'# Closures, {today}','',f'{len(new["lanes"])} lanes carry an official order. {len(added)} newly closed, {len(more)} changed, {len(opened)} reopened, {len(held)} waiting to reopen.']
+if flags: R+=['','## Needs a person']+['- '+f for f in flags]
+if opened: R+=['','## Reopened today']+[row(i,O,old) for i in opened]
+if held: R+=['','## No longer on the council list. Still shown closed until the wait is over']+[row(i,O,old,f', since {gone[i]}') for i in held]
+if added: R+=['','## New closures, live']+[row(i,N,new) for i in added if i in N]
+if notes: R+=['','## For information']+['- '+f for f in notes]
+open(P('review.md'),'w').write('\n'.join(R)+'\n');open(P('needs_review'),'w').write('1' if flags else '0');print('\n'.join(R))
