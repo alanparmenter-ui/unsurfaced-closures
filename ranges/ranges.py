@@ -11,17 +11,22 @@ def get(path):
     if s: return json.load(open(f"{s}/{ {SP:'spta',LU:'lul'}.get(path,path.split('/')[-1])}.json"))
     return json.load(urllib.request.urlopen(urllib.request.Request(API+path,headers={'User-Agent':'gone-laning (green lane map)'}),timeout=60))
 def tables(body):
-    """[(nearest heading, nearest paragraph, [7 weekday values])]"""
-    head=para='';out=[]
+    """[(what the table is about, its dates, [7 weekday values])]. The subject can sit in a heading or in a line under one."""
+    head=topic=para='';out=[]
     for m in re.finditer(r'<(h[2-5]|p|table)\b[^>]*>(.*?)</\1>',body,re.S):
         t=lambda s:re.sub(r'\s+',' ',html.unescape(re.sub(r'<[^>]+>',' ',s))).strip()
         if m[1]!='table':
-            if m[1]=='p': para=t(m[2])
-            else: head=t(m[2])
+            x=t(m[2])
+            if m[1]!='p': head=topic=x;para=''
+            elif isdates(x): para=x
+            else: topic=head+' '+x
             continue
         c=[t(x) for x in re.findall(r'<t[dh][^>]*>(.*?)</t[dh]>',m[2],re.S)]
-        if [x.lower().rstrip(':') for x in c[::2]]==DAY: out.append((head,para,c[1::2]))
+        if [x.lower().rstrip(':') for x in c[::2]]==DAY: out.append((topic,para,c[1::2]))
     return out
+def isdates(x):
+    try: return bool(span(x))
+    except ValueError: return False
 def hours(v):
     """'' means none listed. Anything we don't recognise is an error, never a silent 'clear'."""
     v=v.replace('–','to').strip()
