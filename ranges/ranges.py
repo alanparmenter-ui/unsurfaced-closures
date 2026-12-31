@@ -22,6 +22,8 @@ def tables(body):
             else: topic=head+' '+x
             continue
         c=[t(x) for x in re.findall(r'<t[dh][^>]*>(.*?)</t[dh]>',m[2],re.S)]
+        # the pages are typed by hand: 'Saturday: N/A' sometimes ends up in one box with an empty one beside it
+        c=[y for i in range(0,len(c)-1,2) for y in ((lambda d,_,v:(d,v.strip()))(*c[i].partition(':')) if not c[i+1] else (c[i],c[i+1]))]
         if [x.lower().rstrip(':') for x in c[::2]]==DAY: out.append((topic,para,c[1::2]))
     return out
 def isdates(x):
@@ -30,7 +32,7 @@ def isdates(x):
 def hours(v):
     """'' means none listed. Anything we don't recognise is an error, never a silent 'clear'."""
     v=v.replace('–','to').strip()
-    if v.lower() in('n/a','none','no firing',''): return ''
+    if v.lower() in('n/a','none','no firing'): return ''
     if not OKAY.match(v): raise ValueError('cannot read firing time: '+v)
     return v
 def span(s):
