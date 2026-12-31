@@ -6,7 +6,7 @@ import json,os,sys,subprocess,urllib.request,hashlib,re,datetime
 H=os.path.dirname(os.path.abspath(__file__));P=lambda *a:os.path.join(H,*a)
 BASE=os.environ.get('SRC','https://raw.githubusercontent.com/LPSD-1/trailblazer-datasets/main/tro/')
 FILES={f'{n}.json':f'council/{n}.json' for n in 'bracknell-prow-tros ceredigion-closures devon-closures dorset-closures essex-prow-tros hertfordshire-ptros lancashire-closures northumberland-closures order-register somerset-closures suffolk-prow-tros suffolk-ttros wiltshire-closures'.split()}
-WATCH={'Hampshire order table':os.environ.get('HANTS','https://www.hants.gov.uk/landplanningandenvironment/rightsofway/vehicles/tro')}  # pages a person has to read when they change
+HANTS=os.environ.get('HANTS','https://maps.hants.gov.uk/maps/rest/services/WebsiteApplications/rightsofway_definitive/MapServer/0/query')
 APPROVE='--approve' in sys.argv;today=datetime.date.today().isoformat();flags=[]
 load=lambda p,d:json.load(open(p)) if os.path.exists(p) else d
 def get(u): return urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'unsurfaced-closures/1.0'}),timeout=40).read()
@@ -23,12 +23,16 @@ for f,u in FILES.items():
     json.dump(d,open(P('cache',f),'w'));got+=1
     if made: dates[f]=min(made,today)
 if not got: sys.exit('Nothing could be read, so nothing was changed.')
-for name,u in WATCH.items():
-    try:
-        t=re.sub(r'(?s)<(script|style).*?</\1>|<[^>]+>',' ',get(u).decode('utf8','ignore'));h=hashlib.sha256(' '.join(t.split()).encode()).hexdigest()[:16]
-        if dates.get('hash '+name) in(None,h) or APPROVE: dates['hash '+name]=h;dates['manual']=dates.get('manual','2026-12-30')
-        else: flags.append(f'{name}: the page has changed. Check it against hampshire.txt: {u}')
-    except Exception as e: flags.append(f'{name}: page could not be read ({type(e).__name__}).')
+for _u in ('https://www.hants.gov.uk/robots.txt','https://www.hants.gov.uk/landplanningandenvironment/rightsofway/vehicles/tro'):  # one-off: why is the old page refused?
+    try: r=urllib.request.urlopen(urllib.request.Request(_u,headers={'User-Agent':'unsurfaced-closures/1.0'}),timeout=40);print('DIAG',_u,r.status,dict(r.headers).get('Server'))
+    except Exception as e: print('DIAG',_u,getattr(e,'code',e),{k:v for k,v in dict(getattr(e,'headers',None) or {}).items() if k.lower() in('server','cf-mitigated','cf-ray','retry-after','content-type','x-azure-ref','via')},(e.read()[:300] if hasattr(e,'read') else ''))
+# Hampshire: read the council's own map service, the one behind its public closures map. It holds permanent orders and temporary closures.
+try:
+    r=json.loads(get(HANTS+'?where=1%3D1&outFields=*&outSR=4326&geometryPrecision=6&returnGeometry=true&f=geojson'))
+    if r.get('exceededTransferLimit') or len(r['features'])<50: raise ValueError('short answer')
+    json.dump(r,open(P('hampshire-raw.json'),'w'));dates['hampshire-map.json']=today
+    print('Hampshire map service:',len(r['features']),'closures')
+except Exception as e: flags.append(f'Hampshire map service: could not be read ({type(e).__name__} {getattr(e,"code","")}). Kept the copy from {dates.get("hampshire-map.json","before")}.')
 json.dump(dates,open(P('dates.json'),'w'),indent=1)
 subprocess.run([sys.executable,P('build.py')],check=True,stdout=subprocess.DEVNULL)
 new=load(P('closures.json'),{});O,N=old['lanes'],new['lanes']
