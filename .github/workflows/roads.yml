@@ -12,8 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool && pip install -q osmium scipy numpy
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with: { python-version: '3.12' }
+      - run: 'sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool && pip install -q --require-hashes --only-binary :all: -r .github/requirements/roads.txt'
       - name: Download and keep only roads
         run: |
           for a in england wales; do
