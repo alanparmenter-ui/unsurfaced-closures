@@ -1,4 +1,4 @@
-"""Daily closure update. Runs by itself.
+"""Closure update. Runs by itself four times a day, because GitHub can start a scheduled job hours late or skip it. Everything counts in days, so extra runs change nothing.
 - New closures go live the same day.
 - A lane reopens by itself once its order has been missing from a healthy source for 14 days in a row.
 - A source that fails keeps its last good copy. Only a fault that lasts 7 days, or a change too big to trust, asks for a person.
@@ -32,11 +32,15 @@ for f,u in FILES.items():
 if not got: sys.exit('Nothing could be read, so nothing was changed.')
 # Hampshire: the council's map service, one polite request a day. Its website turns automated readers away until the council lets us in,
 # so a refusal is expected and is not a fault. The day it is allowed, this starts working by itself.
+if state.get('hants_asked')==today: HANTS=None
+state['hants_asked']=today
 try:
+    if not HANTS: raise LookupError('already asked today')
     r=json.loads(get(HANTS+'?where=1%3D1&outFields=*&outSR=4326&geometryPrecision=6&f=geojson'))
     if r.get('exceededTransferLimit') or len(r['features'])<100: raise ValueError('short answer')
     json.dump(hampshire.convert(r,today),open(P('cache','hampshire-map.json'),'w'));state['hants']='open'
 except Exception as e:
+  if HANTS:
     since=load(P('cache','hampshire-map.json'),{'source':{'supplied':'?'}})['source']['supplied'].split()[-1]
     if state.get('hants')=='open': fault('Hampshire map service',f'stopped answering ({type(e).__name__} {getattr(e,"code","")}).')
     else: notes.append(f'Hampshire: the council site still turns automated readers away ({getattr(e,"code","") or type(e).__name__}). Using the copy read on {since}.')
