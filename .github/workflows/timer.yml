@@ -1,0 +1,24 @@
+name: Timer
+# GitHub starts scheduled jobs late and sometimes skips them. So this asks for a slot every half hour, looks at when
+# each job last finished, and starts the ones that are due. Most runs find nothing to do and end in a few seconds.
+on:
+  schedule: [{ cron: '7,37 * * * *' }]
+  workflow_dispatch:
+permissions: { actions: write }
+concurrency: timer
+jobs:
+  due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+        run: |
+          now=$(date +%s)
+          for w in closures prices rain; do
+            good=$(gh run list -w $w.yml --status success -L 1 --json createdAt -q '.[0].createdAt')
+            any=$(gh run list -w $w.yml -L 1 --json createdAt -q '.[0].createdAt')
+            g=$(( (now - $(date -d "${good:-2000-01-01}" +%s)) / 60 )); a=$(( (now - $(date -d "${any:-2000-01-01}" +%s)) / 60 ))
+            # due after 5 hours. A job that has just failed is left alone for 90 minutes, so a broken source isn't hammered
+            if [ $g -ge 300 ] && [ $a -ge 90 ]; then echo "$w: last finished $g minutes ago, starting it"; gh workflow run $w.yml --ref main
+            else echo "$w: last finished $g minutes ago, nothing to do"; fi
+          done
