@@ -17,6 +17,7 @@ jobs:
         with: { python-version: '3.12' }
       - run: 'pip install --require-hashes --only-binary :all: -r .github/requirements/closures.txt'
       - run: python closures/refresh.py ${{ inputs.approve && '--approve' || '' }}
+        env: { DTRO_ID: '${{ secrets.DTRO_ID }}', DTRO_KEY: '${{ secrets.DTRO_KEY }}' }
       - run: |
           git config user.name closures-bot
           git config user.email closures-bot@users.noreply.github.com

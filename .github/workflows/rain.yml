@@ -1,0 +1,27 @@
+name: Rain
+# Four times a day: how much rain has fallen near each lane. The result replaces the single commit on the "rain" branch, so the repo doesn't grow.
+on:
+  schedule: [{ cron: '41 4,10,16,22 * * *' }]
+  workflow_dispatch:
+permissions: { contents: write }
+concurrency: rain
+env: { PYTHONDONTWRITEBYTECODE: '1' }
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with: { python-version: '3.12' }
+      - name: Fetch what we saved last time
+        run: |
+          mkdir -p data
+          if git fetch -q --depth 1 origin rain; then git archive FETCH_HEAD | tar -x -C data; fi
+      - run: OUT=data python rain/rain.py
+      - name: Save to the rain branch
+        run: |
+          cp rain/LICENCE.md data/README.md
+          cd data && git init -q -b rain && git config user.name "rain bot" && git config user.email "bot@users.noreply.github.com"
+          git add -A && git commit -q -m "Rain $(date -u +%FT%H:%M)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" rain

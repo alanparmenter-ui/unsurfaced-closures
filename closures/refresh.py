@@ -5,7 +5,7 @@
   python3 refresh.py            normal daily run
   python3 refresh.py --approve  accept everything that is waiting, now"""
 import json,os,sys,subprocess,urllib.request,datetime
-import hampshire
+import hampshire,dtro
 H=os.path.dirname(os.path.abspath(__file__));P=lambda *a:os.path.join(H,*a)
 BASE=os.environ.get('SRC','https://raw.githubusercontent.com/LPSD-1/trailblazer-datasets/main/tro/')
 FILES={f'{n}.json':f'council/{n}.json' for n in 'bracknell-prow-tros ceredigion-closures devon-closures dorset-closures essex-prow-tros hertfordshire-ptros lancashire-closures northumberland-closures order-register somerset-closures suffolk-prow-tros suffolk-ttros wiltshire-closures'.split()}
@@ -45,6 +45,15 @@ except Exception as e:
     if state.get('hants')=='open': fault('Hampshire map service',f'stopped answering ({type(e).__name__} {getattr(e,"code","")}).')
     else: notes.append(f'Hampshire: the council site still turns automated readers away ({getattr(e,"code","") or type(e).__name__}). Using the copy read on {since}.')
 else: bad.pop('Hampshire map service',None)
+# England's national register of digital orders. Silent until the two secrets are set, then read once a day.
+if os.environ.get('DTRO_ID') and os.environ.get('DTRO_KEY') and state.get('dtro_read')!=today:
+    try:
+        d,c=dtro.fetch(os.environ['DTRO_ID'],os.environ['DTRO_KEY'],[o['c'] for o in json.load(open(P('..','out.json'))) if o['T']!='X'],today)
+        was=state.get('dtro_orders',0)
+        if c['orders']<max(1,was*.7) and not APPROVE: raise ValueError(f'dropped from {was} orders to {c["orders"]}')
+        json.dump(d,open(P('cache','dtro.json'),'w'));state['dtro_read']=today;state['dtro_orders']=c['orders'];bad.pop('National register',None)
+        notes.append(f'National register: {c["orders"]} orders read, {c["closures"]} closures, {len(d["items"])} on or beside a lane.')
+    except Exception as e: fault('National register',f'could not be used ({type(e).__name__} {getattr(e,"code","") or (str(e)[:120] if isinstance(e,ValueError) else "")}).')
 json.dump(dates,open(P('dates.json'),'w'),indent=1)
 subprocess.run([sys.executable,P('build.py'),today],check=True,stdout=subprocess.DEVNULL)
 new=load(P('closures.json'),{});O,N=old['lanes'],new['lanes']
